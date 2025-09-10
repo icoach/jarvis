@@ -2,17 +2,91 @@ const startBtn = document.getElementById('start');
 const stopBtn = document.getElementById('stop');
 const statusEl = document.getElementById('status');
 const remoteAudio = document.getElementById('remote');
+const chatEl = document.getElementById('chat');
 
 let pc;
 let micStream;
 let dataChannel;
+let recognition;
+let recActive = false;
+
+const msgBuffers = new Map();
+
+function bubbleClasses(role) {
+  return role === 'user'
+    ? 'bg-emerald-600 text-white rounded-2xl px-3 py-2 shadow-sm'
+    : 'bg-white text-slate-900 rounded-2xl px-3 py-2 shadow-sm border border-slate-200';
+}
+
+function ensureMsgEl(role, id) {
+  let li = chatEl.querySelector(`li[data-id="${id}"]`);
+  if (!li) {
+    li = document.createElement('li');
+    li.dataset.id = id;
+    li.className = `flex ${role === 'user' ? 'justify-end' : 'justify-start'}`;
+    const bubble = document.createElement('div');
+    bubble.className = `max-w-[85%] whitespace-pre-wrap text-sm ${bubbleClasses(role)}`;
+    li.appendChild(bubble);
+    chatEl.appendChild(li);
+  }
+  return li;
+}
+
+function updateMsg(role, id, text, finalize = false, isDelta = false) {
+  let buf = msgBuffers.get(id);
+  if (!buf) { buf = { role, text: '' }; msgBuffers.set(id, buf); }
+  buf.text = isDelta ? (buf.text + text) : text;
+  const li = ensureMsgEl(role, id);
+  const bubble = li.firstChild;
+  bubble.className = `max-w-[85%] whitespace-pre-wrap text-sm ${bubbleClasses(role)}`;
+  bubble.textContent = buf.text.trim();
+  if (finalize) li.dataset.final = '1';
+  chatEl.scrollTop = chatEl.scrollHeight;
+}
 
 function setStatus(text) { statusEl.textContent = text; }
 
+function setStatusBadge(state) {
+  setStatus(state);
+  const cls = statusEl.classList;
+  cls.remove('bg-emerald-50','text-emerald-700','border-emerald-200','bg-amber-50','text-amber-700','border-amber-200','bg-rose-50','text-rose-700','border-rose-200');
+  if (state === 'connected' || state === 'připojeno') cls.add('bg-emerald-50','text-emerald-700','border-emerald-200');
+  else if (state === 'connecting' || state === 'inicializace…') cls.add('bg-amber-50','text-amber-700','border-amber-200');
+  else if (state === 'disconnected' || state === 'odpojeno' || state.startsWith('chyba')) cls.add('bg-rose-50','text-rose-700','border-rose-200');
+}
+
+function startRecognition() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) return;
+  recognition = new SR();
+  recognition.lang = 'cs-CZ';
+  recognition.continuous = true;
+  recognition.interimResults = true;
+  recognition.onresult = (e) => {
+    let interim = '';
+    let final = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const r = e.results[i];
+      if (r.isFinal) final += r[0].transcript;
+      else interim += r[0].transcript;
+    }
+    if (interim) updateMsg('user', 'local-rec', interim, false, true);
+    if (final) updateMsg('user', 'local-rec', final, true, true);
+  };
+  recognition.onend = () => { if (recActive) recognition.start(); };
+  try { recognition.start(); recActive = true; } catch {}
+}
+
+function stopRecognition() {
+  recActive = false;
+  try { recognition && recognition.stop(); } catch {}
+}
+
 async function start() {
   try {
-    setStatus('inicializace…');
+    setStatusBadge('inicializace…');
     startBtn.disabled = true;
+    chatEl.innerHTML = '';
 
     // 1) Get ephemeral session from our server
     const sessRes = await fetch('/session', { method: 'POST' });
@@ -42,7 +116,7 @@ async function start() {
     };
 
     // (optional) basic logging
-    pc.onconnectionstatechange = () => setStatus(pc.connectionState);
+    pc.onconnectionstatechange = () => setStatusBadge(pc.connectionState);
 
     // 3) Add microphone track
     micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -50,8 +124,28 @@ async function start() {
 
     // 4) Data channel for events (not required for basic audio)
     dataChannel = pc.createDataChannel('oai-events');
+    dataChannel.onopen = () => startRecognition();
+    dataChannel.onclose = () => stopRecognition();
     dataChannel.onmessage = (e) => {
-      // For debugging: console.log('event', e.data);
+      try {
+        const evt = JSON.parse(e.data);
+        const type = evt.type || '';
+        if (type.includes('response.output_text.delta')) {
+          const id = (evt.response && evt.response.id) || evt.response_id || 'assistant-current';
+          const delta = evt.delta || evt.text || evt.value || '';
+          updateMsg('assistant', id, delta, false, true);
+        } else if (type.includes('response.completed')) {
+          const id = (evt.response && evt.response.id) || evt.response_id || 'assistant-current';
+          updateMsg('assistant', id, '', true, false);
+        } else if (type.includes('input_transcription.delta') || type.includes('input_text.delta')) {
+          const id = (evt.item && evt.item.id) || evt.transcript_id || 'user-current';
+          const delta = evt.delta || evt.text || '';
+          updateMsg('user', id, delta, false, true);
+        } else if (type.includes('input_transcription.completed') || type.includes('input_text.completed')) {
+          const id = (evt.item && evt.item.id) || evt.transcript_id || 'user-current';
+          updateMsg('user', id, '', true, false);
+        }
+      } catch {}
     };
 
     // 5) Create SDP offer
@@ -76,11 +170,11 @@ async function start() {
     const answerSdp = await resp.text();
     await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
 
-    setStatus('připojeno');
+    setStatusBadge('připojeno');
     stopBtn.disabled = false;
   } catch (err) {
     console.error(err);
-    setStatus('chyba: ' + (err?.message || err));
+    setStatusBadge('chyba: ' + (err?.message || err));
     startBtn.disabled = false;
   }
 }
@@ -91,7 +185,8 @@ async function stop() {
     if (dataChannel) dataChannel.close();
     if (pc) pc.close();
     if (micStream) micStream.getTracks().forEach((t) => t.stop());
-    setStatus('odpojeno');
+    stopRecognition();
+    setStatusBadge('odpojeno');
   } finally {
     startBtn.disabled = false;
   }
