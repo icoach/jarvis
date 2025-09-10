@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="cs">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>OpenAI Realtime (gpt-realtime) – Czech</title>
+    <style>
+      body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; padding: 2rem; }
+      button { font-size: 1.1rem; padding: .6rem 1rem; }
+      #status { margin-left: .75rem; }
+    </style>
+  </head>
+  <body>
+    <h1>Hlasová ukázka – gpt-realtime (česky)</h1>
+    <p>
+      <button id="start">Spustit</button>
+      <button id="stop" disabled>Zastavit</button>
+      <span id="status">nepřipojeno</span>
+    </p>
+    <audio id="remote" autoplay playsinline></audio>
+    <script type="module" src="/client.js"></script>
+  </body>
+  </html>
