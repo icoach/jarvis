@@ -26,7 +26,8 @@ app.post('/session', async (req, res) => {
           input: { turn_detection: { type: 'server_vad' } },
           output: { voice: 'cedar' },
         },
-        output_modalities: ['audio'],
+        // Include text so the data channel can stream textual deltas for chat UI
+        output_modalities: ['audio', 'text'],
       },
     });
     console.log('Client secret created, expires_at:', secret.expires_at);
