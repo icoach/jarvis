@@ -34,7 +34,10 @@ function ensureMsgEl(role, id) {
 
 function updateMsg(role, id, text, finalize = false, isDelta = false) {
   let buf = msgBuffers.get(id);
-  if (!buf) { buf = { role, text: '' }; msgBuffers.set(id, buf); }
+  if (!buf) { 
+    buf = { role, text: '' }; 
+    msgBuffers.set(id, buf); 
+  }
   buf.text = isDelta ? (buf.text + text) : text;
   const li = ensureMsgEl(role, id);
   const bubble = li.firstChild;
@@ -70,8 +73,15 @@ function startRecognition() {
       if (r.isFinal) final += r[0].transcript;
       else interim += r[0].transcript;
     }
-    if (interim) updateMsg('user', 'local-rec', interim, false, true);
-    if (final) updateMsg('user', 'local-rec', final, true, true);
+    // Build complete transcript from all results to avoid repetition
+    let completeTranscript = '';
+    for (let i = 0; i < e.results.length; i++) {
+      completeTranscript += e.results[i][0].transcript;
+    }
+    if (interim || final) {
+      const isComplete = final.length > 0;
+      updateMsg('user', 'local-rec', completeTranscript, isComplete, false); // Replace entire content, don't append
+    }
   };
   recognition.onend = () => { if (recActive) recognition.start(); };
   try { recognition.start(); recActive = true; } catch {}
@@ -80,6 +90,13 @@ function startRecognition() {
 function stopRecognition() {
   recActive = false;
   try { recognition && recognition.stop(); } catch {}
+}
+
+// Handle text streaming: replace content entirely to avoid duplicates
+function handleStreamingText(role, id, text) {
+  if (!text) return;
+  // Always replace the entire content to prevent duplication
+  updateMsg(role, id, text, false, false);
 }
 
 async function start() {
@@ -130,22 +147,49 @@ async function start() {
       try {
         const evt = JSON.parse(e.data);
         const type = evt.type || '';
+        
         if (type.includes('response.output_text.delta')) {
           const id = (evt.response && evt.response.id) || evt.response_id || 'assistant-current';
           const delta = evt.delta || evt.text || evt.value || '';
+          // For deltas, append to existing content
           updateMsg('assistant', id, delta, false, true);
-        } else if (type.includes('response.completed')) {
+        } else if (type.includes('response.output_audio_transcript.delta')) {
+          // Handle audio transcript streaming (actual streaming events we're receiving)
           const id = (evt.response && evt.response.id) || evt.response_id || 'assistant-current';
-          updateMsg('assistant', id, '', true, false);
+          const delta = evt.delta || '';
+          // For deltas, append to existing content
+          updateMsg('assistant', id, delta, false, true);
+        } else if (type.includes('response.output_audio_transcript.done')) {
+          // Handle complete audio transcript
+          const id = (evt.response && evt.response.id) || evt.response_id || 'assistant-current';
+          const text = evt.transcript || '';
+          // Replace with final complete transcript
+          updateMsg('assistant', id, text, true, false);
+        } else if (type.includes('response.output_text') && !type.includes('delta')) {
+          const id = (evt.response && evt.response.id) || evt.response_id || 'assistant-current';
+          const text = evt.text || evt.value || '';
+          // For full text updates, replace content entirely
+          handleStreamingText('assistant', id, text);
+        } else if (type.includes('response.completed') || type.includes('response.done')) {
+          const id = (evt.response && evt.response.id) || evt.response_id || 'assistant-current';
+          // Just mark as finalized without clearing the text
+          const buf = msgBuffers.get(id);
+          if (buf) {
+            updateMsg('assistant', id, buf.text, true, false);
+          }
         } else if (type.includes('input_transcription.delta') || type.includes('input_text.delta')) {
           const id = (evt.item && evt.item.id) || evt.transcript_id || 'user-current';
-          const delta = evt.delta || evt.text || '';
-          updateMsg('user', id, delta, false, true);
+          const text = evt.text || evt.delta || '';
+          // Replace user transcript with latest string to avoid duplicates
+          handleStreamingText('user', id, text);
         } else if (type.includes('input_transcription.completed') || type.includes('input_text.completed')) {
           const id = (evt.item && evt.item.id) || evt.transcript_id || 'user-current';
           updateMsg('user', id, '', true, false);
         }
-      } catch {}
+        // Removed verbose logging for cleaner console
+      } catch (err) {
+        console.error(`Error processing data channel message:`, err);
+      }
     };
 
     // 5) Create SDP offer

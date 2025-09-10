@@ -15,8 +15,8 @@ const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 // Issues ephemeral credentials for the browser to start a WebRTC session
 app.post('/session', async (req, res) => {
   try {
-    console.log('Creating realtime client secret…');
-    const secret = await openai.realtime.clientSecrets.create({
+    console.log('[DEBUG] Creating realtime client secret…');
+    const sessionConfig = {
       session: {
         type: 'realtime',
         model: 'gpt-realtime',
@@ -26,21 +26,30 @@ app.post('/session', async (req, res) => {
           input: { turn_detection: { type: 'server_vad' } },
           output: { voice: 'cedar' },
         },
-        // Include text so the data channel can stream textual deltas for chat UI
+        // Include text modality to enable streaming text output
         output_modalities: ['audio', 'text'],
       },
-    });
-    console.log('Client secret created, expires_at:', secret.expires_at);
+    };
+    console.log('[DEBUG] Session configuration:', JSON.stringify(sessionConfig, null, 2));
+    
+    const secret = await openai.realtime.clientSecrets.create(sessionConfig);
+    console.log('[DEBUG] Client secret created successfully');
+    console.log('[DEBUG] Secret expires_at:', secret.expires_at);
+    console.log('[DEBUG] Session model:', secret.session?.model);
+    console.log('[DEBUG] Session output_modalities:', secret.session?.output_modalities);
 
-    res.json({
+    const response = {
       model: secret.session?.model || 'gpt-realtime',
       client_secret: secret.value,
       expires_at: secret.expires_at,
       ice_servers: [{ urls: ['stun:stun.l.google.com:19302'] }],
-    });
+    };
+    console.log('[DEBUG] Sending response:', JSON.stringify(response, null, 2));
+    res.json(response);
   } catch (err) {
     const msg = err?.message || (typeof err === 'string' ? err : JSON.stringify(err));
-    console.error('Failed to create realtime session:', err?.status, msg);
+    console.error('[DEBUG] Failed to create realtime session:', err?.status, msg);
+    console.error('[DEBUG] Full error object:', err);
     res.status(500).json({ error: 'Failed to create realtime session', details: msg });
   }
 });
