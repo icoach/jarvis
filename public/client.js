@@ -9,8 +9,13 @@ let micStream;
 let dataChannel;
 let recognition;
 let recActive = false;
+let currentUserMessageId = null;
 
 const msgBuffers = new Map();
+
+function generateMessageId() {
+  return 'msg_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+}
 
 function bubbleClasses(role) {
   return role === 'user'
@@ -63,27 +68,48 @@ function startRecognition() {
   if (!SR) return;
   recognition = new SR();
   recognition.lang = 'cs-CZ';
-  recognition.continuous = true;
+  recognition.continuous = false; // Change to false to get clean session boundaries
   recognition.interimResults = true;
+  recognition.maxAlternatives = 1;
   recognition.onresult = (e) => {
-    let interim = '';
-    let final = '';
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      const r = e.results[i];
-      if (r.isFinal) final += r[0].transcript;
-      else interim += r[0].transcript;
-    }
-    // Build complete transcript from all results to avoid repetition
-    let completeTranscript = '';
+    // Build current transcript from results
+    let currentTranscript = '';
+    let hasFinalized = false;
+    
     for (let i = 0; i < e.results.length; i++) {
-      completeTranscript += e.results[i][0].transcript;
+      const result = e.results[i];
+      currentTranscript += result[0].transcript;
+      if (result.isFinal) {
+        hasFinalized = true;
+      }
     }
-    if (interim || final) {
-      const isComplete = final.length > 0;
-      updateMsg('user', 'local-rec', completeTranscript, isComplete, false); // Replace entire content, don't append
+    
+    if (currentTranscript.trim()) {
+      // Create new message ID if we don't have one for this speech session
+      if (!currentUserMessageId) {
+        currentUserMessageId = generateMessageId();
+      }
+      
+      // Replace the entire message content with current transcript
+      updateMsg('user', currentUserMessageId, currentTranscript, hasFinalized, false);
+      
+      // Clear the current message ID when all speech is finalized
+      if (hasFinalized) {
+        currentUserMessageId = null;
+      }
     }
   };
-  recognition.onend = () => { if (recActive) recognition.start(); };
+  recognition.onend = () => { 
+    // Clear current message ID when recognition ends and restart after short delay
+    currentUserMessageId = null;
+    if (recActive) {
+      setTimeout(() => {
+        if (recActive) {
+          try { recognition.start(); } catch {}
+        }
+      }, 300); // Brief delay to ensure clean restart
+    }
+  };
   try { recognition.start(); recActive = true; } catch {}
 }
 
@@ -177,6 +203,9 @@ async function start() {
           if (buf) {
             updateMsg('assistant', id, buf.text, true, false);
           }
+        } else if (type.includes('input_audio_buffer.speech_started')) {
+          // Reset current user message ID when new speech starts
+          currentUserMessageId = null;
         } else if (type.includes('input_transcription.delta') || type.includes('input_text.delta')) {
           const id = (evt.item && evt.item.id) || evt.transcript_id || 'user-current';
           const text = evt.text || evt.delta || '';
